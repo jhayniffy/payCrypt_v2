@@ -11,6 +11,8 @@ on:
       - "**/Cargo.lock"
       - "contracts/soroban/compatibility.json"
       - "scripts/check-soroban-sdk.js"
+      - "scripts/check-versions.sh"
+      - "scripts/check-wallet-interface.sh"
       - ".github/workflows/soroban-sdk-alignment.yml"
   pull_request:
     branches: [main]
@@ -19,6 +21,8 @@ on:
       - "**/Cargo.lock"
       - "contracts/soroban/compatibility.json"
       - "scripts/check-soroban-sdk.js"
+      - "scripts/check-versions.sh"
+      - "scripts/check-wallet-interface.sh"
       - ".github/workflows/soroban-sdk-alignment.yml"
   workflow_dispatch:
 
@@ -39,3 +43,9 @@ jobs:
 
       - name: Check soroban-sdk declarations against the compatibility matrix
         run: node scripts/check-soroban-sdk.js
+
+      - name: Check declared SDK versions against compatible range
+        run: bash scripts/check-versions.sh
+
+      - name: Check wallet interface compatibility
+        run: bash scripts/check-wallet-interface.sh

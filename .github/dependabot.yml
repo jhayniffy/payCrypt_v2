@@ -1,0 +1,40 @@
+version: 2
+updates:
+  # Keep npm dependencies (including @stellar/stellar-sdk and soroban-sdk) up to date
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      stellar-sdk:
+        patterns:
+          - "@stellar/*"
+          - "soroban*"
+    labels:
+      - "dependencies"
+      - "stellar-sdk"
+
+  # Keep Rust/Cargo dependencies (soroban-sdk crates) up to date
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      soroban-sdk:
+        patterns:
+          - "soroban-sdk"
+          - "soroban-*"
+    labels:
+      - "dependencies"
+      - "stellar-sdk"
+
+  # Keep GitHub Actions used by CI (including SDK version checks) up to date
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "ci"

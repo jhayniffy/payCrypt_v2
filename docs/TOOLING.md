@@ -37,7 +37,39 @@ values and fails with the expected vs. actual version on any mismatch:
 bash scripts/check-versions.sh
 ```
 
+## Stellar / Soroban SDK compatibility matrix
+
+Soroban SDK versions must stay aligned across the contracts, the backend, and
+the JS SDK. Mismatches produce subtle runtime bugs that are hard to trace, so
+the compatible range is declared and enforced in CI.
+
+| Component                | Version source                          | Compatible range |
+|--------------------------|-----------------------------------------|------------------|
+| Soroban contracts        | `contracts/*/Cargo.toml` (`soroban-sdk`) | `21.x`           |
+| Backend (Stellar SDK)    | `backend/package.json` (`@stellar/stellar-sdk`) | `>=12.0.0 <13.0.0` |
+| JS SDK / frontend        | `package.json` (`@stellar/stellar-sdk`) | `>=12.0.0 <13.0.0` |
+| Wallet interface         | `scripts/check-wallet-interface.sh`     | must pass        |
+
+`scripts/check-soroban-sdk.js` validates the Soroban SDK version against the
+declared compatible range and exits non-zero on any mismatch:
+
+```bash
+node scripts/check-soroban-sdk.js
+```
+
+`scripts/check-wallet-interface.sh` verifies the wallet interface contract and
+reports its result:
+
+```bash
+bash scripts/check-wallet-interface.sh
+```
+
 ## CI
 
-CI runs `bash scripts/check-versions.sh` before building so an outdated runner
-fails fast with a clear message instead of producing a subtly different build.
+CI runs `bash scripts/check-versions.sh`, `node scripts/check-soroban-sdk.js`,
+and `bash scripts/check-wallet-interface.sh` before building so an outdated
+runner or an out-of-range SDK version fails fast with a clear message instead
+of producing a subtly different build.
+
+SDK versions are kept up to date automatically via the Dependabot/Renovate
+configuration at the repository root.
