@@ -6,6 +6,60 @@ payment contract immediately. All replacements flow through a proposal that is
 approved by a threshold of signers and can only be executed after a configurable
 timelock delay has elapsed.
 
+## Protocol parameters
+
+The following protocol parameters can be changed at runtime. Current values are
+those configured at deployment; operators MUST keep this table in sync with the
+on-chain configuration.
+
+| Parameter | Current value | Controlled by | Timelock |
+|-----------|---------------|---------------|----------|
+| Fee rate (basis points) | `FEE_BPS` (default `30`, i.e. 0.30%) | `admin` | None (effective immediately) |
+| Rate limit tiers | `RATE_LIMIT_TIERS` (per-tier request caps, default tier 1 = 100 req/min) | `admin` | None (effective immediately) |
+| Deposit requirement | `MIN_DEPOSIT` (default `100` stroops) | `admin` | None (effective immediately) |
+| Pause authority | `PAUSE_ADMIN` (default: contract admin) | `super_admin` | None (effective immediately) |
+| Payment contract replacement | Current payment contract WASM hash | Multisig governance (threshold signers) | `delay` (configurable, MUST be > 0) |
+| Signer set / threshold / delay | Initial signer set, `threshold`, `delay` | Multisig governance (threshold signers) | `delay` (configurable, MUST be > 0) |
+
+### Governance process by parameter type
+
+- **`admin` parameters** (fee rate, rate limit tiers, deposit requirement):
+  changed by the contract admin via the admin entrypoint. The admin key is a
+  hot key and changes take effect immediately. Changes MUST be announced to
+  users before they are applied (see [User notification](#user-notification)).
+- **`super_admin` parameters** (pause authority): changed by the super admin
+  via the super-admin entrypoint. Pausing/unpausing the contract is an
+  emergency action and takes effect immediately; the super admin MUST record the
+  reason on-chain and notify users as soon as possible.
+- **On-chain governance parameters** (payment contract replacement, signer set,
+  threshold, delay): changed only through a governance proposal approved by at
+  least `threshold` signers and executed after the timelock `delay` has elapsed.
+  See [Proposal semantics](#proposal-semantics) and
+  [Execution semantics](#execution-semantics).
+
+### Timelock
+
+- `admin` and `super_admin` parameter changes have no timelock and take effect
+  immediately.
+- Governance-controlled changes (contract replacement, signer rotation,
+  threshold and delay changes) are subject to the configured `delay`, which
+  MUST be greater than zero. `eta` is fixed when the proposal reaches threshold
+  and MUST NOT be retroactively shortened by later delay changes.
+- Execution is rejected while `now < eta` (`DelayNotElapsed`).
+
+### User notification
+
+- **Admin parameter changes**: the admin MUST publish the new value, the
+  effective time, and the rationale at least 24 hours before applying the
+  change, via the project's public channels (release notes and the governance
+  announcement channel).
+- **Super admin (pause) changes**: notify users immediately after the action
+  via the same channels, including the reason and expected duration.
+- **Governance-controlled changes**: the proposal (including `proposal_id`,
+  `action`, and `eta`) MUST be announced when it reaches threshold, giving
+  users at least the timelock `delay` as notice before execution. Execution
+  and cancellation events MUST be announced after they occur.
+
 ## Roles
 
 - **Signers**: a set of addresses (multisig members), rotated only through
@@ -147,8 +201,13 @@ submission of the same proposal is rejected.
 
 - Approve with fewer than `threshold` signers, then attempt execution: rejected.
 - Reach threshold, attempt execution before `eta`: rejected.
-- Reach threshold, advance past `eta`, execute: succeeds and installs the new
-  contract.
-- Re-submit the same `proposal_id` after execution: rejected (replay).
-- Non-signer attempts to approve or execute: rejected (unauthorized).
-- Cancel a threshold-met proposal, then attempt execution after `eta`: rejected.
+- Reach threshold, advance 
+
+/* … truncated 285 chars — edit only what you need near the top … */
+
+## Related documents
+
+- [Security policy](../SECURITY.md) — vulnerability reporting and security
+  guarantees.
+- [Contracts threat model](./threat-model.md) — trust boundaries and threat
+  analysis for the contracts, including governance and admin keys.
