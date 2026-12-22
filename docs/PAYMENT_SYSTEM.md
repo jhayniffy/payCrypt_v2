@@ -32,6 +32,10 @@ This document describes the core payment processing system for @tag-to-@tag tran
    - Joi validation schemas
    - Request/response validation
 
+6. **LockService** (`services/LockService.js`)
+   - Distributed locking via Redis
+   - Prevents race conditions in concurrent payment processing
+
 ## Payment Flow
 
 ### Step-by-Step Process
@@ -89,6 +93,31 @@ This document describes the core payment processing system for @tag-to-@tag tran
 10. Return Success Response
     └─ Include transaction ID, hash, and details
 ```
+
+## Distributed Locking Strategy
+
+Concurrent payment requests for the same transaction can race and cause double-spend or duplicate processing. `LockService` guards the critical section of payment processing with a Redis-backed distributed lock.
+
+### Lock Lifecycle
+
+1. **Acquire** — Before processing a payment, the worker acquires a lock keyed by the payment/transaction identifier (e.g. `lock:payment:<referenceId>`). Acquisition uses Redis `SET key value NX PX <ttl>` so only one worker can hold the lock at a time.
+2. **Execute** — The lock holder performs the payment flow (balance check, Stellar submission, DB update).
+3. **Release** — On completion (success or failure), the lock is released in a `finally` block so no lock leaks. Release is ownership-checked (compare-and-delete) so a worker cannot release another worker's lock.
+4. **TTL / Stale Locks** — Every lock has a finite TTL. If a worker crashes before releasing, the Redis key expires and the next request can acquire the lock cleanly instead of deadlocking.
+
+### Failure Semantics
+
+- **Contention** — A second concurrent request for the same payment either waits for the lock or fails gracefully (e.g. `409 Conflict` / retryable error); it never proceeds in parallel with the lock holder.
+- **Redis unavailable** — If lock acquisition fails because Redis is down, the operation fails safely with an explicit error rather than proceeding unlocked. Payments are never processed silently without a lock.
+
+### Test Coverage
+
+Distributed lock behavior is verified by tests covering:
+
+- Two concurrent requests for the same payment — only one proceeds; the other waits or fails gracefully.
+- Lock release after the operation completes — no lock leak.
+- Stale lock (Redis key expires) — the next request acquires the lock cleanly.
+- Lock acquisition failure (Redis down) — the operation fails safely, not silently.
 
 ## API Endpoints
 
@@ -162,6 +191,7 @@ Requires authentication. Processes a @tag-to-@tag payment on Stellar network.
 - `402` - Insufficient funds
 - `403` - Unauthorized
 - `404` - Tag not found
+- `409` - Payment already in progress (lock contention)
 - `503` - Network error (Stellar network unavailable)
 
 ### Get Payment Limits
@@ -332,232 +362,6 @@ Validation errors return `400` status with detailed error messages:
 ### Business Logic Errors
 
 - **Insufficient Funds** (402): Balance < total cost
-- **Tag Not Found** (404): Sender or recipient tag doesn't exist
-- **Account Not Found** (404): Recipient account doesn't exist on Stellar
-- **Invalid Secret Key** (400): Secret key format invalid
-- **Multi-Signature Required** (400): Not enough signatures provided
-
-## Multi-Signature Support
-
-The system supports multi-signature accounts:
-
-1. **Detection**: Automatically detects if account requires multi-signature
-2. **Validation**: Ensures sufficient signatures are provided
-3. **Signing**: Signs transaction with all provided secret keys
-4. **Verification**: Validates no duplicate secret keys
-
-### Example: Multi-Signature Payment
-
-```json
-{
-  "senderTag": "alice",
-  "recipientTag": "bob",
-  "amount": 100,
-  "senderSecret": "SXXXXXXX...",
-  "additionalSecrets": [
-    "SYYYYYYY...",
-    "SZZZZZZ..."
-  ]
-}
-```
-
-## Transaction Storage
-
-### Database Schema
-
-```sql
-CREATE TABLE transactions (
-  id INT PRIMARY KEY AUTO_INCREMENT,
-  user_id INT NOT NULL,
-  token_id INT NOT NULL,
-  chain_id INT NOT NULL,
-  reference VARCHAR(255) UNIQUE,
-  type VARCHAR(255),
-  status VARCHAR(255),
-  amount DECIMAL(18, 10),
-  usd_value DECIMAL(18, 10),
-  from_address VARCHAR(255),
-  to_address VARCHAR(255),
-  tx_hash VARCHAR(255),
-  description TEXT,
-  extra JSON,
-  created_at TIMESTAMP,
-  updated_at TIMESTAMP,
-  FOREIGN KEY (user_id) REFERENCES users(id),
-  INDEX (user_id),
-  INDEX (tx_hash)
-);
-```
-
-### Transaction States
-
-- **pending**: Transaction created, awaiting network submission
-- **completed**: Transaction successfully submitted to network
-- **failed**: Transaction submission failed
-
-### Extra Field
-
-Stores additional transaction metadata as JSON:
-
-```json
-{
-  "fee": 0.10001,
-  "baseFee": 0.1,
-  "networkFee": 0.00001,
-  "asset": "XLM",
-  "assetIssuer": null,
-  "senderTag": "alice",
-  "recipientTag": "bob"
-}
-```
-
-## Security Considerations
-
-### Secret Key Handling
-
-1. **Never Log**: Secret keys are never logged or stored in plain text
-2. **HTTPS Only**: All endpoints require HTTPS in production
-3. **Authentication**: All payment endpoints require JWT authentication
-4. **Validation**: Secret keys are validated before use
-
-### Transaction Atomicity
-
-1. **Database Transaction**: All database operations are atomic
-2. **Rollback**: Failed submissions rollback database changes
-3. **Idempotency**: Transaction reference prevents duplicate submissions
-
-### Rate Limiting
-
-- Global rate limit: 100 requests per minute per IP
-- Payment endpoint: Recommended 10 requests per minute per user
-
-## Testing
-
-### Unit Tests
-
-```bash
-npm test -- test/services/payment_service_test.dart
-```
-
-### Integration Tests
-
-```bash
-npm test -- test/services/payment_service_test.dart
-```
-
-### Manual Testing
-
-```bash
-# Process payment
-curl -X POST http://localhost:3000/api/transactions/payment \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "senderTag": "alice",
-    "recipientTag": "bob",
-    "amount": 100,
-    "senderSecret": "SXXXXXXX..."
-  }'
-
-# Get payment limits
-curl http://localhost:3000/api/transactions/payment/limits
-
-# Get payment history
-curl http://localhost:3000/api/transactions/tag/alice/history
-```
-
-## Configuration
-
-### Environment Variables
-
-```env
-# Stellar Network
-STELLAR_NETWORK=PUBLIC  # PUBLIC or TESTNET
-STELLAR_HORIZON_URL=https://horizon.stellar.org
-
-# Payment Limits
-PAYMENT_MAX_AMOUNT=1000000
-PAYMENT_MIN_AMOUNT=0.00001
-PAYMENT_BASE_FEE_PERCENTAGE=0.001
-PAYMENT_MIN_FEE=0.00001
-
-# Retry Configuration
-PAYMENT_MAX_RETRIES=3
-PAYMENT_RETRY_DELAY_MS=1000
-PAYMENT_NETWORK_TIMEOUT=30
-```
-
-### Payment Configuration
-
-Edit `PAYMENT_CONFIG` in `PaymentService.js`:
-
-```javascript
-const PAYMENT_CONFIG = {
-  MAX_AMOUNT: 1000000,
-  MIN_AMOUNT: 0.00001,
-  BASE_FEE_PERCENTAGE: 0.001,
-  MIN_FEE: 0.00001,
-  NETWORK_TIMEOUT: 30,
-  MAX_RETRIES: 3,
-  RETRY_DELAY_MS: 1000,
-  ACCOUNT_RESERVE: 2
-};
-```
-
-## Monitoring and Logging
-
-### Log Levels
-
-- **INFO**: Payment processing steps
-- **WARN**: Retry attempts, network errors
-- **ERROR**: Payment failures, validation errors
-
-### Key Metrics
-
-- Payment success rate
-- Average processing time
-- Network error frequency
-- Fee statistics
-
-## Future Enhancements
-
-1. **Batch Payments**: Process multiple payments in single transaction
-2. **Payment Scheduling**: Schedule payments for future dates
-3. **Recurring Payments**: Set up recurring payment schedules
-4. **Payment Webhooks**: Notify external systems of payment status
-5. **Advanced Analytics**: Detailed payment analytics and reporting
-6. **Custom Fee Structures**: Configurable fee models per user/tier
-7. **Payment Reversals**: Support for payment reversals/refunds
-8. **Cross-Chain Payments**: Support for payments across multiple chains
-
-## Troubleshooting
-
-### Common Issues
-
-**"Insufficient funds"**
-- Check account balance on Stellar network
-- Verify fee calculation
-- Ensure account has minimum reserve
-
-**"Tag not found"**
-- Verify tag exists in stellar_tags table
-- Check tag spelling and case
-- Ensure tag is registered
-
-**"Network error"**
-- Check Stellar network status
-- Verify internet connectivity
-- Check Horizon server availability
-
-**"Invalid secret key"**
-- Verify secret key format (starts with 'S')
-- Ensure key is 56 characters long
-- Check for typos or corruption
-
-## Support
-
-For issues or questions:
-1. Check logs for detailed error messages
-2. Review validation schemas for format requirements
-3. Verify Stellar network status
-4. Contact development team with transaction ID and error details
+- **Tag Not Found** (404): Sender or recipient @tag does not exist
+- **Payment In Progress** (409): Another worker holds the distributed lock for this payment
+- **Lock Unavailable** (503): Redis unavailable; payment aborted safely rather than processed unlocked

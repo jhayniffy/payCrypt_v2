@@ -25,6 +25,26 @@ class LockService {
   }
 
   /**
+   * Obtain a lock for a payment transaction
+   * @param {number|string} paymentId
+   * @param {number} ttl
+   * @returns {Promise<string|null>}
+   */
+  async acquirePaymentLock(paymentId, ttl = 15000) {
+    return await distributedLock.acquire(`payment:${paymentId}:txn`, ttl);
+  }
+
+  /**
+   * Release a payment transaction lock
+   * @param {number|string} paymentId
+   * @param {string} identifier
+   * @returns {Promise<boolean>}
+   */
+  async releasePaymentLock(paymentId, identifier) {
+    return await distributedLock.release(`payment:${paymentId}:txn`, identifier);
+  }
+
+  /**
    * Generic wrapper for locked execution
    * @param {string} key
    * @param {Function} task - Async function to execute
