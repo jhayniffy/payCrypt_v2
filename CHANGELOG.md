@@ -17,6 +17,13 @@ All notable changes to this project will be documented in this file.
   `contracts/tag_registry/README.md` (issue #1086).
 
 ### Added
+- Escrow disputes (#1082): `raise_dispute` and `resolve_dispute` on the escrow
+  contract, an arbiter fixed at creation, and matching fields and methods in
+  `EscrowService`. Replaces `open_dispute`, which let the party opening the
+  dispute choose the arbiter.
+- Escrow auto-refund (#1081): permissionless `refund_expired` entry point and an
+  `escrow-refund` worker that sweeps expired escrows. The worker needs the
+  `SOROBAN_*` and `ESCROW_KEEPER_SECRET` settings in `backend/.env.example`.
 - Daily payment archival: finished payments older than
   `PAYMENT_ARCHIVE_AFTER_DAYS` (default 90) move their `extra` and `metadata` to
   `transaction_archives`, while a summary row stays in `transactions` and in
@@ -29,7 +36,15 @@ All notable changes to this project will be documented in this file.
   token stays supported by default, so existing wallets keep working
   (issue #1087).
 
+### Fixed
+- The escrow contract compiles and has its `create`, `deposit`, `release`,
+  `cancel`, `extend_deadline` and `get` entry points again. Deposits are now
+  added to the escrowed amount instead of being stranded in the contract.
+
 ### Security
+- Legacy bearer tokens are rejected unless `LEGACY_BEARER_AUTH_UNTIL` is a full
+  ISO 8601 UTC timestamp. Malformed values such as `disabled 2099` were
+  previously parsed as a future date and let tokens through (#1080).
 - Circuit breaker inspection and reset endpoints are now restricted to
   authenticated admins, resets are rate-limited, and successful resets are
   written to the audit log (#553).
