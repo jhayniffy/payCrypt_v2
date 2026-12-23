@@ -10,10 +10,41 @@ All notable changes to this project will be documented in this file.
   so operator-supplied free text cannot leak secrets on-chain. The schema tag
   moves from `upgrade_v1` to `upgrade_v2`; indexers must decode the digest and
   match the reason out-of-band (issue #1005).
+- **Breaking for event consumers:** `tag_registry` transfer events (`tag_xfer`)
+  now carry a `TagTransferred` map with `schema_version` (starting at `1`)
+  instead of the unversioned tuple `(from, to, tag)`. Topics are unchanged.
+  Update consumers before upgrading the contract; see
+  `contracts/tag_registry/README.md` (issue #1086).
 
 ### Added
+- Escrow disputes (#1082): `raise_dispute` and `resolve_dispute` on the escrow
+  contract, an arbiter fixed at creation, and matching fields and methods in
+  `EscrowService`. Replaces `open_dispute`, which let the party opening the
+  dispute choose the arbiter.
+- Escrow auto-refund (#1081): permissionless `refund_expired` entry point and an
+  `escrow-refund` worker that sweeps expired escrows. The worker needs the
+  `SOROBAN_*` and `ESCROW_KEEPER_SECRET` settings in `backend/.env.example`.
+- Daily payment archival: finished payments older than
+  `PAYMENT_ARCHIVE_AFTER_DAYS` (default 90) move their `extra` and `metadata` to
+  `transaction_archives`, while a summary row stays in `transactions` and in
+  every history endpoint. See `backend/docs/payment-archival.md` (issue #1089).
+- Wallet `router_rotated` event with `schema_version`, `old_address`,
+  `new_address`, and `rotated_at`, emitted by rotation and recovery. The indexer
+  stores it as a per-wallet router history (issue #1090).
+- Wallet supported-token allowlist: `set_token_supported`, `is_token_supported`,
+  `withdraw_token`, and `WalletError::UnsupportedToken` (15). The configured
+  token stays supported by default, so existing wallets keep working
+  (issue #1087).
+
+### Fixed
+- The escrow contract compiles and has its `create`, `deposit`, `release`,
+  `cancel`, `extend_deadline` and `get` entry points again. Deposits are now
+  added to the escrowed amount instead of being stranded in the contract.
 
 ### Security
+- Legacy bearer tokens are rejected unless `LEGACY_BEARER_AUTH_UNTIL` is a full
+  ISO 8601 UTC timestamp. Malformed values such as `disabled 2099` were
+  previously parsed as a future date and let tokens through (#1080).
 - Circuit breaker inspection and reset endpoints are now restricted to
   authenticated admins, resets are rate-limited, and successful resets are
   written to the audit log (#553).

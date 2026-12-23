@@ -293,6 +293,30 @@ For a 100 XLM payment:
 - Total fee: 0.10001 XLM
 - Total cost: 100.10001 XLM
 
+## Batch Payment Failure Strategy
+
+Batch requests support two explicit strategies through the `atomic` field:
+
+- **Atomic (`atomic: true`, the default):** all payment items must validate and
+  the complete batch is submitted as one Stellar transaction. If an item fails
+  validation or the network submission fails, the transaction is not committed
+  and the batch is reported as failed; no item is intentionally submitted on
+  its own.
+- **Best effort (`atomic: false`):** each valid item is submitted separately.
+  Processing continues after an individual payment fails. The response is
+  HTTP `207` when some items succeed and others fail, with a top-level
+  `status: "partial"`, per-item `results`, `succeededCount`, and `failedCount`.
+  Each result carries its input `index` and a `status` of `completed` or
+  `failed`. A fully successful batch returns `status: "success"`; a batch with
+  no successful items returns `status: "failed"`.
+
+The endpoint requires an `X-Idempotency-Key` header. Retrying a request with
+the same key replays the original response, including partial per-item results
+and its HTTP status, rather than submitting the payments again. Use the same
+key for a retry of the same logical batch; use a new key for a new batch.
+Batches with more than 20 items are queued, so the first response acknowledges
+the queued batch and its status can be polled with `GET /api/batches/:id`.
+
 ## Validation Rules
 
 ### Tag Format
@@ -362,6 +386,234 @@ Validation errors return `400` status with detailed error messages:
 ### Business Logic Errors
 
 - **Insufficient Funds** (402): Balance < total cost
-- **Tag Not Found** (404): Sender or recipient @tag does not exist
+- **Tag Not Found** (404): Sender or recipient tag doesn't exist
+- **Account Not Found** (404): Recipient account doesn't exist on Stellar
+- **Invalid Secret Key** (400): Secret key format invalid
+- **Multi-Signature Required** (400): Not enough signatures provided
 - **Payment In Progress** (409): Another worker holds the distributed lock for this payment
 - **Lock Unavailable** (503): Redis unavailable; payment aborted safely rather than processed unlocked
+
+## Multi-Signature Support
+
+The system supports multi-signature accounts:
+
+1. **Detection**: Automatically detects if account requires multi-signature
+2. **Validation**: Ensures sufficient signatures are provided
+3. **Signing**: Signs transaction with all provided secret keys
+4. **Verification**: Validates no duplicate secret keys
+
+### Example: Multi-Signature Payment
+
+```json
+{
+  "senderTag": "alice",
+  "recipientTag": "bob",
+  "amount": 100,
+  "senderSecret": "SXXXXXXX...",
+  "additionalSecrets": [
+    "SYYYYYYY...",
+    "SZZZZZZ..."
+  ]
+}
+```
+
+## Transaction Storage
+
+### Database Schema
+
+```sql
+CREATE TABLE transactions (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  user_id INT NOT NULL,
+  token_id INT NOT NULL,
+  chain_id INT NOT NULL,
+  reference VARCHAR(255) UNIQUE,
+  type VARCHAR(255),
+  status VARCHAR(255),
+  amount DECIMAL(18, 10),
+  usd_value DECIMAL(18, 10),
+  from_address VARCHAR(255),
+  to_address VARCHAR(255),
+  tx_hash VARCHAR(255),
+  description TEXT,
+  extra JSON,
+  created_at TIMESTAMP,
+  updated_at TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id),
+  INDEX (user_id),
+  INDEX (tx_hash)
+);
+```
+
+### Transaction States
+
+- **pending**: Transaction created, awaiting network submission
+- **completed**: Transaction successfully submitted to network
+- **failed**: Transaction submission failed
+
+### Extra Field
+
+Stores additional transaction metadata as JSON:
+
+```json
+{
+  "fee": 0.10001,
+  "baseFee": 0.1,
+  "networkFee": 0.00001,
+  "asset": "XLM",
+  "assetIssuer": null,
+  "senderTag": "alice",
+  "recipientTag": "bob"
+}
+```
+
+## Security Considerations
+
+### Secret Key Handling
+
+1. **Never Log**: Secret keys are never logged or stored in plain text
+2. **HTTPS Only**: All endpoints require HTTPS in production
+3. **Authentication**: All payment endpoints require JWT authentication
+4. **Validation**: Secret keys are validated before use
+
+### Transaction Atomicity
+
+1. **Database Transaction**: All database operations are atomic
+2. **Rollback**: Failed submissions rollback database changes
+3. **Idempotency**: Transaction reference prevents duplicate submissions
+
+### Rate Limiting
+
+- Global rate limit: 100 requests per minute per IP
+- Payment endpoint: Recommended 10 requests per minute per user
+
+## Testing
+
+### Unit Tests
+
+```bash
+npm test -- test/services/payment_service_test.dart
+```
+
+### Integration Tests
+
+```bash
+npm test -- test/services/payment_service_test.dart
+```
+
+### Manual Testing
+
+```bash
+# Process payment
+curl -X POST http://localhost:3000/api/transactions/payment \
+  -H "Authorization: Bearer TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "senderTag": "alice",
+    "recipientTag": "bob",
+    "amount": 100,
+    "senderSecret": "SXXXXXXX..."
+  }'
+
+# Get payment limits
+curl http://localhost:3000/api/transactions/payment/limits
+
+# Get payment history
+curl http://localhost:3000/api/transactions/tag/alice/history
+```
+
+## Configuration
+
+### Environment Variables
+
+```env
+# Stellar Network
+STELLAR_NETWORK=PUBLIC  # PUBLIC or TESTNET
+STELLAR_HORIZON_URL=https://horizon.stellar.org
+
+# Payment Limits
+PAYMENT_MAX_AMOUNT=1000000
+PAYMENT_MIN_AMOUNT=0.00001
+PAYMENT_BASE_FEE_PERCENTAGE=0.001
+PAYMENT_MIN_FEE=0.00001
+
+# Retry Configuration
+PAYMENT_MAX_RETRIES=3
+PAYMENT_RETRY_DELAY_MS=1000
+PAYMENT_NETWORK_TIMEOUT=30
+```
+
+### Payment Configuration
+
+Edit `PAYMENT_CONFIG` in `PaymentService.js`:
+
+```javascript
+const PAYMENT_CONFIG = {
+  MAX_AMOUNT: 1000000,
+  MIN_AMOUNT: 0.00001,
+  BASE_FEE_PERCENTAGE: 0.001,
+  MIN_FEE: 0.00001,
+  NETWORK_TIMEOUT: 30,
+  MAX_RETRIES: 3,
+  RETRY_DELAY_MS: 1000,
+  ACCOUNT_RESERVE: 2
+};
+```
+
+## Monitoring and Logging
+
+### Log Levels
+
+- **INFO**: Payment processing steps
+- **WARN**: Retry attempts, network errors
+- **ERROR**: Payment failures, validation errors
+
+### Key Metrics
+
+- Payment success rate
+- Average processing time
+- Network error frequency
+- Fee statistics
+
+## Future Enhancements
+
+1. **Batch Reconciliation**: Export and reconcile per-item batch outcomes
+2. **Payment Scheduling**: Schedule payments for future dates
+3. **Recurring Payments**: Set up recurring payment schedules
+4. **Payment Webhooks**: Notify external systems of payment status
+5. **Advanced Analytics**: Detailed payment analytics and reporting
+6. **Custom Fee Structures**: Configurable fee models per user/tier
+7. **Payment Reversals**: Support for payment reversals/refunds
+8. **Cross-Chain Payments**: Support for payments across multiple chains
+
+## Troubleshooting
+
+### Common Issues
+
+**"Insufficient funds"**
+- Check account balance on Stellar network
+- Verify fee calculation
+- Ensure account has minimum reserve
+
+**"Tag not found"**
+- Verify tag exists in stellar_tags table
+- Check tag spelling and case
+- Ensure tag is registered
+
+**"Network error"**
+- Check Stellar network status
+- Verify internet connectivity
+- Check Horizon server availability
+
+**"Invalid secret key"**
+- Verify secret key format (starts with 'S')
+- Ensure key is 56 characters long
+- Check for typos or corruption
+
+## Support
+
+For issues or questions:
+1. Check logs for detailed error messages
+2. Review validation schemas for format requirements
+3. Verify Stellar network status
+4. Contact development team with transaction ID and error details
